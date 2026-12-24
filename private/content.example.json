@@ -1,0 +1,6 @@
+{
+  "greeting": "",
+  "themeId": "classicEmerald",
+  "blessing": { "to": "TO: 某某", "lines": ["第一行", "第二行"], "sender": "署名", "fireworkText": "烟花文字" },
+  "photos": ["/绝对路径/照片1.jpg"]
+}

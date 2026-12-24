@@ -1,0 +1,12 @@
+node_modules/
+dist/
+package-lock.json
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+
+# 明文内容（照片路径、祝福语）绝不能提交；只提交加密后的 public/content.enc
+private/*
+!private/content.example.json
