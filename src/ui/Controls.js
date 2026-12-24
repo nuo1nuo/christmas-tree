@@ -5,7 +5,7 @@ import {
   isFullscreenSupported,
   enterFullscreen,
   exitFullscreen,
-} from './MobileLandscape.js';
+} from './MobileUI.js';
 
 const GREETING_STORAGE_KEY = 'galaxy_tree_greeting';
 const DEFAULT_GREETING = 'Merry Christmas';

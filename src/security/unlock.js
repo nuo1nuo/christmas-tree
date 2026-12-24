@@ -2,32 +2,10 @@ import { openVault, WrongPasswordError } from './vault.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 下载一个文件并回调累计字节数，用来显示加载进度。 */
-async function download(url, onBytes) {
+async function download(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url} (${response.status})`);
-  if (!response.body) {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    onBytes(bytes.length);
-    return bytes;
-  }
-  const reader = response.body.getReader();
-  const parts = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    size += value.length;
-    onBytes(value.length);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const part of parts) {
-    bytes.set(part, offset);
-    offset += part.length;
-  }
-  return bytes;
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 /**
@@ -47,7 +25,7 @@ export async function unlockContent({ url, root }) {
     message.dataset.kind = kind;
   };
 
-  say('正在读取加密内容…');
+  say('加载中…');
   submit.disabled = true;
   let index;
   try {
@@ -55,7 +33,7 @@ export async function unlockContent({ url, root }) {
     if (!response.ok) throw new Error(String(response.status));
     index = await response.json();
   } catch {
-    say('找不到加密内容文件（content.enc），请先运行加密脚本生成。', 'error');
+    say('加载失败，请刷新页面重试', 'error');
     return new Promise(() => {});   // 没有内容可解锁，停在这里
   }
   say('');
@@ -77,28 +55,15 @@ export async function unlockContent({ url, root }) {
       if (busy || !input.value) return;
       busy = true;
       submit.disabled = true;
-      say('正在验证密码…');
+      say('加载中…');
       try {
         const vault = await openVault(index, input.value);
         input.value = '';
         const { files = [], ...manifest } = vault.manifest;
-
-        // 密码正确：逐张下载并解密照片，显示进度
-        const totalBytes = files.reduce((n, f) => n + f.size, 0) || 1;
-        let received = 0;
-        let lastShown = 0;
-        const progress = (count) => {
-          received += count;
-          const pct = Math.min(99, Math.floor((received / totalBytes) * 100));
-          if (pct !== lastShown) {
-            lastShown = pct;
-            say(`正在加载照片 ${pct}%（共 ${files.length} 张）`);
-          }
-        };
-        say(`正在加载照片 0%（共 ${files.length} 张）`);
+        // 密码正确：逐张下载并解密照片。界面上始终只显示「加载中…」，不透露照片数量和进度
         const photos = [];
         for (const [i, file] of files.entries()) {
-          const encrypted = await download(new URL(file.name, base).href, progress);
+          const encrypted = await download(new URL(file.name, base).href);
           const bytes = await vault.decryptFile(file.name, encrypted);
           photos.push({ id: `photo-${i + 1}`, url: URL.createObjectURL(new Blob([bytes], { type: file.type })) });
         }
@@ -115,7 +80,7 @@ export async function unlockContent({ url, root }) {
           root.classList.add('is-shaking');
           input.select();
         } else {
-          say(error.message || '加载失败，请刷新后重试', 'error');
+          say('加载失败，请刷新页面重试', 'error');
         }
         busy = false;
         submit.disabled = false;

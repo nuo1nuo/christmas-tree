@@ -3,7 +3,7 @@ import { Experience } from './scene/Experience.js';
 import { HandController } from './interaction/HandController.js';
 import { GESTURE, TILT } from './interaction/gestures.js';
 import { Controls } from './ui/Controls.js';
-import { setupMobileLandscape } from './ui/MobileLandscape.js';
+import { setupPlaybackControls } from './ui/MobileUI.js';
 import { SoundEngine } from './audio/SoundEngine.js';
 import { unlockContent } from './security/unlock.js';
 
@@ -38,8 +38,8 @@ async function start() {
   const content = await unlockContent({ url: './content.enc', root: document.getElementById('unlock') });
 
   let controls = null;
-  let landscape;
-  const syncPlayback = () => landscape?.setPlaying(
+  let playbackControls;
+  const syncPlayback = () => playbackControls?.setPlaying(
     !experience.introCompleted || Boolean(controls?.openingPlaying) || experience.photoFireworks.playing
   );
 
@@ -70,7 +70,7 @@ async function start() {
       if (photoId) sound.playSfx('flip');
     },
     onReticleUpdate: (st) => controls?.updateReticle(st),
-    onCanvasTap: () => landscape?.toggleControls(),
+    onCanvasTap: () => playbackControls?.toggleControls(),
     onPhotoFireworksChange: (playing, failed) => {
       controls?.syncPhotoFireworksUI(playing, failed);
       syncPlayback();
@@ -131,9 +131,7 @@ async function start() {
     onOpeningPlaybackChange: syncPlayback,
   });
 
-  landscape = setupMobileLandscape(
-    document.getElementById('btn-landscape'),
-    document.getElementById('btn-toolbar-landscape'),
+  playbackControls = setupPlaybackControls(
     experience.mobile,
     () => controls.setToolbarHidden(true)
   );
