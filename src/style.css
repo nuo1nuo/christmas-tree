@@ -27,9 +27,64 @@ body {
   font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
+body.landscape-rotated {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: calc(100 * var(--view-w));
+  height: 100vw;
+  transform: translateX(100vw) rotate(90deg);
+  transform-origin: top left;
+  --view-w: 1vh;
+  --view-h: 1vw;
+  --view-safe-top: env(safe-area-inset-right, 0px);
+  --view-safe-right: env(safe-area-inset-bottom, 0px);
+  --view-safe-bottom: env(safe-area-inset-left, 0px);
+}
+
+@supports (height: 100dvh) {
+  body.landscape-rotated {
+    --view-w: 1dvh;
+  }
+}
+
+.landscape-toggle {
+  position: fixed;
+  z-index: 7;
+  top: calc(12px + var(--view-safe-top));
+  right: calc(12px + var(--view-safe-right));
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 232, 204, 0.24);
+  border-radius: 999px;
+  background: rgba(14, 10, 20, 0.46);
+  color: var(--accent);
+  font: 500 14px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.landscape-toggle-intro {
+  top: auto;
+  right: auto;
+  bottom: calc(22% + var(--view-safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  opacity: 0.65;
+}
+
+body:not(.intro-pending) .landscape-toggle:not(.landscape-toggle-intro),
+body.mobile-playback .landscape-toggle:not(.landscape-toggle-intro) {
+  top: calc(116px + var(--view-safe-top));
+  right: calc(12px + var(--view-safe-right));
+}
+
 body.playback-controls-hidden .toolbar-restore,
 body.playback-controls-hidden .sound-toggle {
   display: none;
+}
+
+body.landscape-rotated #scene {
+  height: 100%;
 }
 
 #scene {
@@ -876,6 +931,15 @@ select:focus-visible,
   border-radius: 18px;
   background: #15101d;
   color: #f6e8da;
+}
+
+body.landscape-rotated .tree-share-dialog {
+  position: fixed;
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  transform: translate(-50%, -50%) rotate(90deg);
 }
 
 .tree-share-dialog::backdrop {

@@ -6,7 +6,7 @@ import { SparkBurst } from './SparkBurst.js';
 import { ShootingStar } from './ShootingStar.js';
 import { PhotoWall } from './PhotoWall.js';
 import { PhotoFireworks } from './PhotoFireworks.js';
-import { canvasPoint } from '../ui/MobileUI.js';
+import { canvasPoint, isLandscapeRotated } from '../ui/MobileLandscape.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const FIREWORK_COUNTDOWN_END = 3.46;
@@ -678,8 +678,9 @@ export class Experience {
       const sx = pic.width / Math.max(1, this.canvas.clientWidth);
       const sy = pic.height / Math.max(1, this.canvas.clientHeight);
       const rect = greetingStyle.rect;
-      const [left, top] = canvasPoint(this.canvas, rect.left, rect.top);
-      const textHeight = rect.height;
+      const rotated = isLandscapeRotated();
+      const [left, top] = canvasPoint(this.canvas, rotated ? rect.right : rect.left, rect.top);
+      const textHeight = rotated ? rect.width : rect.height;
       const fontPx = Math.max(16, parseFloat(greetingStyle.fontSize) * sx);
 
       ctx.save();
@@ -896,8 +897,9 @@ export class Experience {
 
       if (this.dragging.size === 1) {
         const yawDir = e.pointerType === 'touch' || this.mobile ? 1 : -1;
-        this.targetYaw += dx * 0.0065 * yawDir;
-        this.targetPitch = clamp(this.targetPitch + dy * 0.0048, -0.08, 1.12);
+        const rotated = isLandscapeRotated();
+        this.targetYaw += (rotated ? dy : dx) * 0.0065 * yawDir;
+        this.targetPitch = clamp(this.targetPitch + (rotated ? -dx : dy) * 0.0048, -0.08, 1.12);
       } else if (this.dragging.size === 2) {
         const pts = [...this.dragging.values()];
         const d = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
