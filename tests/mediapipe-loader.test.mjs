@@ -209,3 +209,107 @@ test('deduplicates concurrent loadBundle calls to one local request per asset an
     assert.ok(progressEvents[i] > progressEvents[i - 1]);
   }
 });
+
+// ---- 慢网络：只有「长时间没有任何数据」才算失败；失败会自动重试 ----
+function makeTrickleResponse(total, { chunks = 6, gapMs = 30, stallAfter = Infinity } = {}) {
+  let sent = 0;
+  const size = Math.ceil(total / chunks);
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (sent >= stallAfter) return new Promise(() => {});   // 之后一直没有数据
+      await new Promise((resolve) => setTimeout(resolve, gapMs));
+      const n = Math.min(size, total - sent);
+      controller.enqueue(new Uint8Array(n).fill(7));
+      sent += n;
+      if (sent >= total) controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'content-type': 'application/octet-stream', 'content-length': String(total) } });
+}
+
+test('a slow download that keeps making progress is never cut off, even when it outlasts the stall timeout', async () => {
+  // 总耗时约 6 x 30ms = 180ms，远大于 60ms 的停滞超时；旧实现（总超时）会在 60ms 时中止
+  const loader = createMediaPipeAssetLoader({
+    fetchFn: async () => makeTrickleResponse(1200, { chunks: 6, gapMs: 30 }),
+    cacheStorage: createMockCacheStorage(),
+    timeoutMs: 60,
+    retries: 0,
+  });
+  const started = Date.now();
+  const bytes = await loader.loadAsset({ cacheKey: 'slow', url: './slow', minBytes: 4 });
+  assert.equal(bytes.byteLength, 1200);
+  assert.ok(Date.now() - started > 120, 'the download really did take longer than the stall timeout');
+});
+
+test('a download that stalls is aborted, retried from the start, and succeeds on a later attempt', async () => {
+  let attempts = 0;
+  const loader = createMediaPipeAssetLoader({
+    fetchFn: async (url, { signal }) => {
+      attempts++;
+      const res = attempts < 3 ? makeTrickleResponse(900, { chunks: 3, gapMs: 5, stallAfter: 300 }) : makeTrickleResponse(900, { chunks: 3, gapMs: 5 });
+      signal.addEventListener('abort', () => {});   // 与真实 fetch 一致：abort 会让读取抛错
+      return res;
+    },
+    cacheStorage: createMockCacheStorage(),
+    timeoutMs: 40,
+    retries: 2,
+    retryDelayMs: 1,
+  });
+  const bytes = await loader.loadAsset({ cacheKey: 'flaky', url: './flaky', minBytes: 4 });
+  assert.equal(bytes.byteLength, 900);
+  assert.equal(attempts, 3, 'two stalled attempts, then a good one');
+});
+
+test('a download that always stalls fails with a readable message after the retries are used up', async () => {
+  let attempts = 0;
+  const loader = createMediaPipeAssetLoader({
+    fetchFn: async () => { attempts++; return makeTrickleResponse(900, { chunks: 3, gapMs: 5, stallAfter: 300 }); },
+    cacheStorage: createMockCacheStorage(),
+    timeoutMs: 30,
+    retries: 1,
+    retryDelayMs: 1,
+  });
+  await assert.rejects(loader.loadAsset({ cacheKey: 'dead', url: './dead', minBytes: 4 }), /没有进展/);
+  assert.equal(attempts, 2, 'one try plus one retry');
+});
+
+test('permanent failures such as 404 are not retried', async () => {
+  let attempts = 0;
+  const loader = createMediaPipeAssetLoader({
+    fetchFn: async () => { attempts++; return new Response('nope', { status: 404, headers: { 'content-type': 'text/plain' } }); },
+    cacheStorage: createMockCacheStorage(),
+    retries: 3,
+    retryDelayMs: 1,
+  });
+  await assert.rejects(loader.loadAsset({ cacheKey: 'gone', url: './gone', minBytes: 4 }), /无效资源响应/);
+  assert.equal(attempts, 1);
+});
+
+test('server errors are retried', async () => {
+  let attempts = 0;
+  const loader = createMediaPipeAssetLoader({
+    fetchFn: async () => {
+      attempts++;
+      return attempts === 1
+        ? new Response('busy', { status: 503, headers: { 'content-type': 'text/plain' } })
+        : makeStreamResponse([new Uint8Array(500).fill(1)]);
+    },
+    cacheStorage: createMockCacheStorage(),
+    retries: 2,
+    retryDelayMs: 1,
+  });
+  assert.equal((await loader.loadAsset({ cacheKey: 'busy', url: './busy', minBytes: 4 })).byteLength, 500);
+  assert.equal(attempts, 2);
+});
+
+test('a response that ends before its declared Content-Length is rejected instead of cached as complete', async () => {
+  const stores = createMockCacheStorage();
+  const loader = createMediaPipeAssetLoader({
+    fetchFn: async () => makeStreamResponse([new Uint8Array(300).fill(1)], { totalBytes: 900 }),
+    cacheStorage: stores,
+    retries: 0,
+  });
+  await assert.rejects(loader.loadAsset({ cacheKey: 'cut', url: './cut', minBytes: 4 }), /下载不完整/);
+  const cache = await stores.open(CACHE_NAME);
+  assert.equal(await cache.match('./mediapipe-cache/cut'), undefined, 'nothing truncated is written to the cache');
+});

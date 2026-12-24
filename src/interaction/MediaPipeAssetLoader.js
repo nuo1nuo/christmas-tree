@@ -45,7 +45,7 @@ async function openCache(cacheStorage, state) {
   }
 }
 
-async function readResponseBytes(response, { expectedBytes = 0, onChunk } = {}) {
+async function readResponseBytes(response, { expectedBytes = 0, onChunk, onActivity, signal } = {}) {
   const headerLen = Number(response?.headers?.get?.('content-length')) || 0;
   const baseTotal = Math.max(headerLen, expectedBytes || 0);
 
@@ -60,15 +60,36 @@ async function readResponseBytes(response, { expectedBytes = 0, onChunk } = {}) 
   const chunks = [];
   let loaded = 0;
 
+  // 不能只指望 fetch 在中止时让 read() 抛错：这里自己监听中止信号，保证超时一定生效
+  const aborted = signal
+    ? new Promise((_, reject) => {
+        const fail = () => {
+          // 先报错、再取消：cancel() 会让挂起的 read() 以「正常结束」返回，抢先的话会把残缺数据当成功
+          reject(signal.reason instanceof Error ? signal.reason : new Error('下载已中止'));
+          reader.cancel().catch(() => {});
+        };
+        if (signal.aborted) fail();
+        else signal.addEventListener('abort', fail, { once: true });
+      })
+    : null;
+  aborted?.catch(() => {});
+
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await (aborted ? Promise.race([reader.read(), aborted]) : reader.read());
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('下载已中止');
     if (done) break;
     if (value?.byteLength) {
+      onActivity?.();
       chunks.push(value);
       loaded += value.byteLength;
       const total = Math.max(baseTotal, loaded);
       onChunk?.(Math.min(loaded, total), total);
     }
+  }
+
+  // 连接被掐断时有的环境会安静地结束流：字节数不足声明的长度就是不完整，必须判失败
+  if (headerLen > 0 && loaded < headerLen) {
+    throw new Error(`下载不完整 (${loaded}/${headerLen})`);
   }
 
   const combined = new Uint8Array(loaded);
@@ -80,34 +101,57 @@ async function readResponseBytes(response, { expectedBytes = 0, onChunk } = {}) 
   return combined;
 }
 
-async function fetchAsset(url, { fetchFn, timeoutMs = 25_000, expectedBytes = 0, minBytes = 1, onChunk }) {
+/** 只有"连续 stallMs 毫秒没有收到任何数据"才算失败；只要还在下载，慢也一直等。 */
+class PermanentAssetError extends Error {}
+
+async function fetchAsset(url, { fetchFn, stallMs = 20_000, expectedBytes = 0, minBytes = 1, onChunk }) {
   if (typeof fetchFn !== 'function') {
-    throw new Error('当前环境不支持网络请求');
+    throw new PermanentAssetError('当前环境不支持网络请求');
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('Request timeout')), timeoutMs);
+  let timer = 0;
+  let stalled = false;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      stalled = true;
+      controller.abort(new Error('下载长时间没有进展'));
+    }, stallMs);
+  };
 
   try {
+    arm();
     const response = await fetchFn(url, { signal: controller.signal });
     const contentType = (response?.headers?.get?.('content-type') || '').toLowerCase();
     if (!response?.ok || contentType.includes('text/html')) {
       response?.body?.cancel?.().catch?.(() => {});
-      throw new Error(`无效资源响应 (${response?.status || 0}): ${url}`);
+      const status = response?.status || 0;
+      const message = `无效资源响应 (${status}): ${url}`;
+      // 4xx 与 HTML 兜底页重试也不会好；5xx 和网络错误才值得重试
+      throw status >= 500 ? new Error(message) : new PermanentAssetError(message);
     }
-    const bytes = await readResponseBytes(response, { expectedBytes, onChunk });
+    arm();
+    const bytes = await readResponseBytes(response, { expectedBytes, onChunk, onActivity: arm, signal: controller.signal });
     if (bytes.byteLength < minBytes) {
       throw new Error(`模型文件大小异常 (${bytes.byteLength})`);
     }
     return bytes;
+  } catch (error) {
+    if (stalled) throw new Error('下载长时间没有进展，请检查网络后重试');
+    throw error;
   } finally {
     clearTimeout(timer);
   }
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export function createMediaPipeAssetLoader({
   fetchFn = globalThis.fetch?.bind(globalThis),
   cacheStorage = globalThis.caches,
-  timeoutMs = 25_000,
+  timeoutMs = 20_000,      // 停滞超时：连续这么久没有收到数据才放弃
+  retries = 2,             // 失败后最多再试几次
+  retryDelayMs = 800,
 } = {}) {
   const memory = new Map();
   const inflight = new Map();
@@ -170,13 +214,23 @@ export function createMediaPipeAssetLoader({
         }
       }
 
-      const bytes = await fetchAsset(url, {
-        fetchFn,
-        timeoutMs,
-        expectedBytes,
-        minBytes,
-        onChunk: notify,
-      });
+      let bytes;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          bytes = await fetchAsset(url, {
+            fetchFn,
+            stallMs: timeoutMs,
+            expectedBytes,
+            minBytes,
+            onChunk: notify,
+          });
+          break;
+        } catch (error) {
+          if (error instanceof PermanentAssetError || attempt >= retries) throw error;
+          notify(0, entry.total);   // 进度回零，界面显示的是重新开始
+          await sleep(retryDelayMs * (attempt + 1));
+        }
+      }
 
       memory.set(cacheKey, bytes);
       if (cache && typeof Response !== 'undefined') {
